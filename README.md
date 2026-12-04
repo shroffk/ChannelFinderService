@@ -66,7 +66,7 @@ sudo apt-get install openjdk-25-jre git curl wget
 sudo systemctl start elasticsearch # Or other command to run elastic search
 
 # Replace version with the release you want
-wget https://github.com/ChannelFinder/ChannelFinderService/releases/download/ChannelFinder-{version}/ChannelFinder-{version}.jar 
+wget https://github.com/ChannelFinder/ChannelFinderService/releases/download/v{version}/ChannelFinder-{version}.jar
 java -jar ChannelFinder-{version}.jar
 ``` 
 
@@ -148,45 +148,25 @@ the version of the Elasticsearch client. To test against another version, overri
 
 `compose.yml` sets its own Elasticsearch image and does not follow this property.
 
-### Release ChannelFinder Server binaries to maven central
+### Release ChannelFinder Server binaries
 
-The Phoebus ChannelFinder service uses the maven release plugin to prepare and publish the ChannelFinder server binaries
-to maven central
-using the sonatype repositories.
-
-#### Setup
-
-Create a sonatype account and update the maven settings.xml file with your sonatype credentials
-
-```xml
-<servers>
-    <server>
-        <id>phoebus-releases</id>
-        <username>username</username>
-        <password>*******</password>
-    </server>
-</servers>
-```
-
-#### Prepare the release
+Push a `v<major>.<minor>.<patch>` tag from the commit you want to release:
 
 ```bash
-./mvnw release:prepare
-```  
-
-This step will ensure there are no uncommitted changes, ensure the version numbers are correct, tag the scm, etc..
-A full list of checks is
-documented [here](https://maven.apache.org/maven-release/maven-release-plugin/usage/prepare-release.html):
-
-#### Perform the release
-
-```bash
-./mvnw release:perform
+git tag v5.1.2
+git push origin v5.1.2
 ```
 
-Checkout the release tag, build, sign and push the build binaries to sonatype.
+The release workflow runs unit tests and strips the leading `v` to set the Maven version. It publishes signed artifacts
+to Maven Central (`org.phoebus:ChannelFinder`), then creates a GitHub Release with the runnable
+`ChannelFinder-<version>.jar`. Tags with `-alpha`, `-beta`, or `-rc` still publish to Maven Central and are marked as
+prereleases on GitHub. Docker image publishing runs independently for the same release tags.
 
-#### Publish
+Before pushing a release tag, configure these GitHub Actions secrets:
 
-Open the staging repository in [sonatype](https://s01.oss.sonatype.org/#stagingRepositories) and hit the *publish*
-button
+- `SONATYPE_USERNAME` and `SONATYPE_PASSWORD`: Central Portal user token credentials authorized to publish `org.phoebus`.
+- `GPG_PRIVATE_KEY`: Base64-encoded GPG private key for signing. The corresponding public key must be published to a keyserver supported by Maven Central.
+- `GPG_PASSPHRASE`: Passphrase for the signing key, if it has one.
+
+Publishing a release is irreversible. If deployment fails, inspect the Portal deployment and existing tag before
+retrying; do not recreate or move a published release tag or reuse an already published version.
