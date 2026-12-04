@@ -66,7 +66,7 @@ sudo apt-get install openjdk-25-jre git curl wget
 sudo systemctl start elasticsearch # Or other command to run elastic search
 
 # Replace version with the release you want
-wget https://github.com/ChannelFinder/ChannelFinderService/releases/download/ChannelFinder-{version}/ChannelFinder-{version}.jar 
+wget https://github.com/ChannelFinder/ChannelFinderService/releases/download/v{version}/ChannelFinder-{version}.jar
 java -jar ChannelFinder-{version}.jar
 ``` 
 
@@ -128,94 +128,45 @@ To run the server in development (you need a running version of Elasticsearch)
 
 Integration tests (`*IT`) are skipped by default. Those that need Elasticsearch start a single Elasticsearch container
 with [Testcontainers](https://testcontainers.com/) on a random port, so only a running Docker engine is required.
-The same run includes the [Docker integration tests](#integration-tests-with-docker-containers), which build a
-ChannelFinder image from the jar in `target/`. The commands therefore start with `package`, which builds the jar and
-also runs the unit tests. The `test-compile` after `package` is also needed. Failsafe otherwise loads the classes from
-the repackaged Spring Boot jar, and the tests fail with `NoClassDefFoundError`.
 
 ```bash
-./mvnw package test-compile failsafe:integration-test failsafe:verify -DskipITs=false
+./mvnw test-compile failsafe:integration-test failsafe:verify -DskipITs=false
 ```
 
 To run them against an Elasticsearch that is already running instead, pass its URL:
 
 ```bash
-./mvnw package test-compile failsafe:integration-test failsafe:verify -DskipITs=false -Delasticsearch.host_urls=http://localhost:9200
+./mvnw test-compile failsafe:integration-test failsafe:verify -DskipITs=false -Delasticsearch.host_urls=http://localhost:9200
 ```
 
 The Elasticsearch version of the container is the `elasticsearch.server.version` property in `pom.xml`. It defaults to
 the version of the Elasticsearch client. To test against another version, override it:
 
 ```bash
-./mvnw package test-compile failsafe:integration-test failsafe:verify -DskipITs=false -Delasticsearch.server.version=8.19.0
+./mvnw test-compile failsafe:integration-test failsafe:verify -DskipITs=false -Delasticsearch.server.version=8.19.0
 ```
 
-`compose.yml` and `src/test/resources/compose.yml` set their own Elasticsearch image and do not follow this property.
+`compose.yml` sets its own Elasticsearch image and does not follow this property.
 
-### Integration tests with Docker containers
+### Release ChannelFinder Server binaries
 
-Purpose is to have integration tests for ChannelFinder API with Docker.
-
-See `src/test/java` and package
-
-* `org.phoebus.channelfinder.docker`
-
-Integration tests start docker containers for ChannelFinder and Elasticsearch and run http requests (GET, POST, PUT,
-DELETE) towards the application to test behavior (read, list, query, create, update, remove) and
-replies are received and checked if content is as expected.
-
-There are tests for properties, tags and channels separately and in combination.
-
-Integration tests can be run in IDE and via Maven. This command runs only these tests:
-
-```
-./mvnw package test-compile failsafe:integration-test failsafe:verify -DskipITs=false -Pintegrationtest-docker
-```
-
-See also
-
-* [How to run Integration test with Docker](src/test/resources/INTEGRATIONTEST_DOCKER_RUN.md)
-* [Tutorial for Integration test with Docker](src/test/resources/INTEGRATIONTEST_DOCKER_TUTORIAL.md)
-
-### Release ChannelFinder Server binaries to maven central
-
-The Phoebus ChannelFinder service uses the maven release plugin to prepare and publish the ChannelFinder server binaries
-to maven central
-using the sonatype repositories.
-
-#### Setup
-
-Create a sonatype account and update the maven settings.xml file with your sonatype credentials
-
-```xml
-<servers>
-    <server>
-        <id>phoebus-releases</id>
-        <username>username</username>
-        <password>*******</password>
-    </server>
-</servers>
-```
-
-#### Prepare the release
+Push a `v<major>.<minor>.<patch>` tag from the commit you want to release:
 
 ```bash
-./mvnw release:prepare
-```  
-
-This step will ensure there are no uncommitted changes, ensure the version numbers are correct, tag the scm, etc..
-A full list of checks is
-documented [here](https://maven.apache.org/maven-release/maven-release-plugin/usage/prepare-release.html):
-
-#### Perform the release
-
-```bash
-./mvnw release:perform
+git tag v5.1.2
+git push origin v5.1.2
 ```
 
-Checkout the release tag, build, sign and push the build binaries to sonatype.
+The release workflow runs unit tests and strips the leading `v` to set the Maven version. It publishes signed artifacts
+to Maven Central (`org.phoebus:ChannelFinder`), then creates a GitHub Release with the runnable
+`ChannelFinder-<version>.jar`. Tags with `-alpha`, `-beta`, or `-rc` still publish to Maven Central and are marked as
+prereleases on GitHub. Docker image publishing runs independently for the same release tags.
 
-#### Publish
+Before pushing a release tag, configure these GitHub Actions secrets:
 
-Open the staging repository in [sonatype](https://s01.oss.sonatype.org/#stagingRepositories) and hit the *publish*
-button
+- `SONATYPE_USERNAME` and `SONATYPE_PASSWORD`: Central Portal user token credentials authorized to publish `org.phoebus`.
+- `GPG_PRIVATE_KEY`: Base64-encoded GPG private key for signing. The corresponding public key must be published to a keyserver supported by Maven Central.
+- `GPG_PASSPHRASE`: Passphrase for the signing key, if it has one.
+
+Publishing a release is irreversible. If deployment fails, inspect the Portal deployment and existing tag before
+retrying; do not recreate or move a published release tag or reuse an already published version.

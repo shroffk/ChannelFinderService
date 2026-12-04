@@ -59,6 +59,7 @@ import org.phoebus.channelfinder.entity.Property;
 import org.phoebus.channelfinder.entity.Scroll;
 import org.phoebus.channelfinder.entity.SearchResult;
 import org.phoebus.channelfinder.entity.Tag;
+import org.phoebus.channelfinder.exceptions.BatchWriteException;
 import org.phoebus.channelfinder.exceptions.ChannelValidationException;
 import org.phoebus.channelfinder.exceptions.RepositoryException;
 import org.springframework.beans.factory.annotation.Qualifier;
@@ -74,6 +75,7 @@ import org.springframework.util.MultiValueMap;
 public class ChannelRepository implements CrudRepository<Channel, String> {
 
   private static final Logger logger = Logger.getLogger(ChannelRepository.class.getName());
+  private static final String PROPERTY_NAME_FIELD = "properties.name";
 
   private final ElasticConfig esService;
   private final ElasticsearchClient client;
@@ -139,6 +141,7 @@ public class ChannelRepository implements CrudRepository<Channel, String> {
    */
   public List<Channel> indexAll(List<Channel> channels) {
     List<Future<List<Channel>>> futures = new ArrayList<>();
+    List<String> refused = Collections.synchronizedList(new ArrayList<>());
 
     for (int i = 0; i < channels.size(); i += chunkSize) {
       List<Channel> chunk = channels.stream().skip(i).limit(chunkSize).toList();
@@ -161,24 +164,12 @@ public class ChannelRepository implements CrudRepository<Channel, String> {
                 BulkResponse result;
                 try {
                   result = client.bulk(br.build());
-                  // Log errors, if any
-                  if (result.errors()) {
-                    logger.log(Level.SEVERE, TextUtil.BULK_HAD_ERRORS);
-                    for (BulkResponseItem item : result.items()) {
-                      if (item.error() != null) {
-                        logger.log(Level.SEVERE, () -> item.error().reason());
-                      }
-                    }
-                    // TODO cleanup? or throw exception?
-                  } else {
-                    return chunk;
-                  }
                 } catch (IOException e) {
                   String message = MessageFormat.format(TextUtil.FAILED_TO_INDEX_CHANNELS, chunk);
                   logger.log(Level.SEVERE, message, e);
                   throw new RepositoryException(message, e);
                 }
-                return Collections.emptyList();
+                return writtenOf(chunk, result, refused);
               }));
     }
     List<Channel> allIndexed = new ArrayList<>();
@@ -190,8 +181,10 @@ public class ChannelRepository implements CrudRepository<Channel, String> {
         logger.log(Level.SEVERE, "Bulk indexing failed", e);
       } catch (ExecutionException | TimeoutException e) {
         logger.log(Level.SEVERE, "Bulk indexing failed", e);
+        throw new RepositoryException("Bulk indexing failed", e);
       }
     }
+    requireNoneRefused(refused, allIndexed);
     return allIndexed;
   }
 
@@ -247,6 +240,7 @@ public class ChannelRepository implements CrudRepository<Channel, String> {
   @Override
   public <S extends Channel> Iterable<S> saveAll(Iterable<S> channels) {
     List<Future<List<Channel>>> futures = new ArrayList<>();
+    List<String> refused = Collections.synchronizedList(new ArrayList<>());
     Set<Channel> channelList =
         StreamSupport.stream(channels.spliterator(), false)
             .collect(Collectors.toCollection(LinkedHashSet::new));
@@ -263,6 +257,7 @@ public class ChannelRepository implements CrudRepository<Channel, String> {
           executor.submit(
               () -> {
                 BulkRequest.Builder br = new BulkRequest.Builder();
+                List<Channel> documents = new ArrayList<>();
                 for (Channel channel : chunk) {
                   if (existingChannels.containsKey(channel.getName())) {
                     // merge with existing channel
@@ -271,6 +266,7 @@ public class ChannelRepository implements CrudRepository<Channel, String> {
                       updatedChannel.setOwner(channel.getOwner());
                     updatedChannel.addProperties(channel.getProperties());
                     updatedChannel.addTags(channel.getTags());
+                    documents.add(updatedChannel);
                     br.operations(
                         op ->
                             op.index(
@@ -282,6 +278,7 @@ public class ChannelRepository implements CrudRepository<Channel, String> {
                                                 updatedChannel,
                                                 new JacksonJsonpMapper(objectMapper)))));
                   } else {
+                    documents.add(channel);
                     br.operations(
                         op ->
                             op.index(
@@ -296,16 +293,7 @@ public class ChannelRepository implements CrudRepository<Channel, String> {
                 BulkResponse result;
                 try {
                   result = client.bulk(br.refresh(Refresh.WaitFor).build());
-                  // Log errors, if any
-                  if (result.errors()) {
-                    logger.log(Level.SEVERE, TextUtil.BULK_HAD_ERRORS);
-                    for (BulkResponseItem item : result.items()) {
-                      if (item.error() != null) {
-                        logger.log(Level.SEVERE, () -> item.error().reason());
-                      }
-                    }
-                    // TODO cleanup? or throw exception?
-                  } else {
+                  if (!result.errors()) {
                     return findAllById(ids);
                   }
                 } catch (IOException e) {
@@ -314,7 +302,7 @@ public class ChannelRepository implements CrudRepository<Channel, String> {
                   logger.log(Level.SEVERE, message, e);
                   throw new RepositoryException(message, e);
                 }
-                return Collections.emptyList();
+                return writtenOf(documents, result, refused);
               }));
     }
 
@@ -327,9 +315,38 @@ public class ChannelRepository implements CrudRepository<Channel, String> {
         logger.log(Level.SEVERE, "Bulk saving failed", e);
       } catch (ExecutionException e) {
         logger.log(Level.SEVERE, "Bulk saving failed", e);
+        throw new RepositoryException("Bulk saving failed", e);
       }
     }
+    requireNoneRefused(refused, allSaved);
     return (Iterable<S>) allSaved;
+  }
+
+  /**
+   * Returns the channels that Elasticsearch wrote, and adds the names of those it refused to {@code
+   * refused}.
+   */
+  private static List<Channel> writtenOf(
+      List<Channel> sent, BulkResponse result, List<String> refused) {
+    if (!result.errors()) {
+      return sent;
+    }
+    logger.log(Level.SEVERE, TextUtil.BULK_HAD_ERRORS);
+    Set<String> refusedHere = new HashSet<>();
+    for (BulkResponseItem item : result.items()) {
+      if (item.error() != null) {
+        logger.log(Level.SEVERE, () -> item.error().reason());
+        refusedHere.add(item.id());
+        refused.add(item.id());
+      }
+    }
+    return sent.stream().filter(c -> !refusedHere.contains(c.getName())).toList();
+  }
+
+  private static void requireNoneRefused(List<String> refused, List<Channel> written) {
+    if (!refused.isEmpty()) {
+      throw new BatchWriteException(TextUtil.FAILED_TO_INDEX_CHANNELS, refused, written);
+    }
   }
 
   /**
@@ -534,6 +551,7 @@ public class ChannelRepository implements CrudRepository<Channel, String> {
     Integer finalSize = builtQuery.size;
     Integer finalFrom = builtQuery.from;
 
+    requireNonNegativePaging(builtQuery, searchParameters);
     if (builtQuery.size + builtQuery.from > esService.getES_MAX_RESULT_WINDOW_SIZE()) {
       String message =
           MessageFormat.format(
@@ -568,6 +586,16 @@ public class ChannelRepository implements CrudRepository<Channel, String> {
           MessageFormat.format(TextUtil.SEARCH_FAILED_CAUSE, searchParameters, e.getMessage());
       logger.log(Level.SEVERE, message, e);
       throw new RepositoryException(message, e);
+    }
+  }
+
+  private static void requireNonNegativePaging(
+      BuiltQuery builtQuery, MultiValueMap<String, String> searchParameters) {
+    if (builtQuery.size < 0 || builtQuery.from < 0) {
+      String message =
+          MessageFormat.format(
+              TextUtil.SEARCH_FAILED_CAUSE, searchParameters, "~size and ~from cannot be negative");
+      throw new ChannelValidationException(message);
     }
   }
 
@@ -652,19 +680,19 @@ public class ChannelRepository implements CrudRepository<Channel, String> {
     BoolQuery bq;
     if (isNot) {
       if (pattern.trim().equals("*")) {
-        bq = BoolQuery.of(p -> p.must(getSingleValueQuery("properties.name", key)));
+        bq = BoolQuery.of(p -> p.must(getSingleValueQuery(PROPERTY_NAME_FIELD, key)));
       } else {
         bq =
             BoolQuery.of(
                 p ->
-                    p.must(getSingleValueQuery("properties.name", key))
+                    p.must(getSingleValueQuery(PROPERTY_NAME_FIELD, key))
                         .mustNot(getSingleValueQuery("properties.value", pattern.trim())));
       }
     } else {
       bq =
           BoolQuery.of(
               p ->
-                  p.must(getSingleValueQuery("properties.name", key))
+                  p.must(getSingleValueQuery(PROPERTY_NAME_FIELD, key))
                       .must(getSingleValueQuery("properties.value", pattern.trim())));
     }
     return bq;
@@ -680,10 +708,16 @@ public class ChannelRepository implements CrudRepository<Channel, String> {
   }
 
   private static int parseCountParameter(Map.Entry<String, List<String>> parameter, int size) {
-    Optional<String> maxSize =
-        parameter.getValue().stream().max(Comparator.comparing(Integer::valueOf));
-    if (maxSize.isPresent()) {
-      size = Integer.parseInt(maxSize.get());
+    try {
+      Optional<String> maxSize =
+          parameter.getValue().stream().max(Comparator.comparing(Integer::valueOf));
+      if (maxSize.isPresent()) {
+        size = Integer.parseInt(maxSize.get());
+      }
+    } catch (NumberFormatException _) {
+      throw new ChannelValidationException(
+          MessageFormat.format(
+              TextUtil.SEARCH_FAILED_CAUSE, parameter, parameter.getKey() + " is not a number"));
     }
     return size;
   }
@@ -785,6 +819,41 @@ public class ChannelRepository implements CrudRepository<Channel, String> {
   }
 
   /**
+   * Find one page of the channels that have the given property, sorted by name.
+   *
+   * @param propertyName channel search property name
+   * @param searchAfter name of the last channel on the previous page, or {@code null} for the first
+   *     page
+   * @return the channels on the page
+   */
+  public List<Channel> findByProperty(String propertyName, String searchAfter) {
+    MultiValueMap<String, String> params = new LinkedMultiValueMap<>();
+    params.add(propertyName, "*");
+    return searchPage(params, searchAfter);
+  }
+
+  /**
+   * Find one page of the channels that have the given tag, sorted by name.
+   *
+   * @param tagName channel search tag
+   * @param searchAfter name of the last channel on the previous page, or {@code null} for the first
+   *     page
+   * @return the channels on the page
+   */
+  public List<Channel> findByTag(String tagName, String searchAfter) {
+    MultiValueMap<String, String> params = new LinkedMultiValueMap<>();
+    params.add("~tag", tagName);
+    return searchPage(params, searchAfter);
+  }
+
+  private List<Channel> searchPage(MultiValueMap<String, String> params, String searchAfter) {
+    if (searchAfter != null) {
+      params.add("~search_after", searchAfter);
+    }
+    return search(params).channels();
+  }
+
+  /**
    * Scroll-paginated search. Returns a page of channels and the ID to pass as scrollId on the next
    * call to advance the cursor. Accepts the same query parameters as {@link #search}.
    *
@@ -794,6 +863,16 @@ public class ChannelRepository implements CrudRepository<Channel, String> {
    */
   public Scroll scroll(String scrollId, MultiValueMap<String, String> searchParameters) {
     BuiltQuery builtQuery = getBuiltQuery(searchParameters);
+    requireNonNegativePaging(builtQuery, searchParameters);
+    boolean hasScrollId = scrollId != null && !scrollId.isEmpty();
+    if (hasScrollId && builtQuery.from > 0) {
+      String message =
+          MessageFormat.format(
+              TextUtil.SEARCH_FAILED_CAUSE,
+              searchParameters,
+              "~from cannot be combined with a scroll id");
+      throw new ChannelValidationException(message);
+    }
     try {
       SearchRequest.Builder builder =
           new SearchRequest.Builder()
@@ -802,7 +881,7 @@ public class ChannelRepository implements CrudRepository<Channel, String> {
               .from(builtQuery.from)
               .size(builtQuery.size)
               .sort(SortOptions.of(o -> o.field(FieldSort.of(f -> f.field("name")))));
-      if (scrollId != null && !scrollId.isEmpty()) {
+      if (hasScrollId) {
         builder.searchAfter(FieldValue.of(scrollId));
       }
       SearchResponse<Channel> response = client.search(builder.build(), Channel.class);

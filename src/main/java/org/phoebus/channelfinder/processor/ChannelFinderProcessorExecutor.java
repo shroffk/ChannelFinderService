@@ -16,7 +16,7 @@ import org.springframework.stereotype.Component;
 @Component("channelFinderTaskExecutor")
 public class ChannelFinderProcessorExecutor extends ThreadPoolTaskExecutor {
 
-  private static final Logger logger =
+  private static final Logger log =
       Logger.getLogger(ChannelFinderProcessorExecutor.class.getName());
 
   public ChannelFinderProcessorExecutor(
@@ -36,8 +36,13 @@ public class ChannelFinderProcessorExecutor extends ThreadPoolTaskExecutor {
         (runnable, executor) -> {
           if (!executor.isShutdown()) {
             executor.getQueue().poll(); // evict oldest (stale) task to make room
-            executor.getQueue().offer(runnable);
-            logger.log(
+            if (!executor.getQueue().offer(runnable)) {
+              log.log(
+                  Level.WARNING,
+                  "ChannelFinderProcessorExecutor task queue still full — dropped the new update");
+              return;
+            }
+            log.log(
                 Level.WARNING,
                 () ->
                     "ChannelFinderProcessorExecutor task queue full — evicted oldest task to admit fresher update"

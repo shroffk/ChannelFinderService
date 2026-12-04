@@ -1,7 +1,7 @@
 package org.phoebus.channelfinder.service;
 
-import com.google.common.collect.Lists;
 import java.text.MessageFormat;
+import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
@@ -16,6 +16,7 @@ import org.phoebus.channelfinder.entity.Channel;
 import org.phoebus.channelfinder.entity.Property;
 import org.phoebus.channelfinder.entity.SearchResult;
 import org.phoebus.channelfinder.entity.Tag;
+import org.phoebus.channelfinder.exceptions.BatchWriteException;
 import org.phoebus.channelfinder.exceptions.ChannelNotFoundException;
 import org.phoebus.channelfinder.exceptions.ChannelValidationException;
 import org.phoebus.channelfinder.exceptions.PropertyNotFoundException;
@@ -33,7 +34,10 @@ import org.springframework.util.MultiValueMap;
 public class ChannelService {
 
   private static final Logger audit = Logger.getLogger(ChannelService.class.getName() + ".audit");
+
+  @SuppressWarnings("java:S9436")
   private static final Logger logger = Logger.getLogger(ChannelService.class.getName());
+
   private static final String BATCH_OPERATION_SUBJECT = "channels batch";
 
   private final ChannelRepository channelRepository;
@@ -84,7 +88,6 @@ public class ChannelService {
     Optional<Channel> existingChannel = channelRepository.findById(channelName);
     if (existingChannel.isPresent()) {
       requireOwner(existingChannel.get());
-      channelRepository.deleteById(channelName);
     }
 
     validateChannel(channel);
@@ -94,6 +97,10 @@ public class ChannelService {
     resetOwnersToExisting(List.of(channel));
 
     Channel created = channelRepository.index(channel);
+    // Indexing replaces a channel of the same name, so only a channel of another name is deleted.
+    if (existingChannel.isPresent() && !channelName.equals(channel.getName())) {
+      channelRepository.deleteById(channelName);
+    }
     channelProcessorService.sendToProcessors(List.of(created));
     return created;
   }
@@ -101,7 +108,7 @@ public class ChannelService {
   public Iterable<Channel> create(Iterable<Channel> channels) {
     requireRole(ROLES.CF_CHANNEL, BATCH_OPERATION_SUBJECT);
 
-    List<Channel> channelList = Lists.newArrayList(channels);
+    List<Channel> channelList = StreamSupport.stream(channels.spliterator(), false).toList();
     Map<String, Channel> existing = findExistingChannels(channelList);
 
     for (Channel channel : channelList) {
@@ -115,10 +122,15 @@ public class ChannelService {
 
     validateChannels(channelList);
     channelPreProcessorService.preProcess(channelList, existing);
-    channelRepository.deleteAll(channelList);
     resetOwnersToExisting(channelList);
 
-    List<Channel> created = channelRepository.indexAll(channelList);
+    List<Channel> created;
+    try {
+      created = channelRepository.indexAll(channelList);
+    } catch (BatchWriteException e) {
+      channelProcessorService.sendToProcessors(e.getWritten());
+      throw e;
+    }
     channelProcessorService.sendToProcessors(created);
     return created;
   }
@@ -158,7 +170,7 @@ public class ChannelService {
   public Iterable<Channel> update(Iterable<Channel> channels) {
     requireRole(ROLES.CF_CHANNEL, BATCH_OPERATION_SUBJECT);
 
-    List<Channel> channelList = Lists.newArrayList(channels);
+    List<Channel> channelList = StreamSupport.stream(channels.spliterator(), false).toList();
     Map<String, Channel> existing = findExistingChannels(channelList);
 
     for (Channel channel : channelList) {
@@ -174,7 +186,15 @@ public class ChannelService {
     channelPreProcessorService.preProcess(channelList, existing);
     resetOwnersToExisting(channelList);
 
-    List<Channel> updated = Lists.newArrayList(channelRepository.saveAll(channelList));
+    List<Channel> updated;
+    try {
+      updated =
+          StreamSupport.stream(channelRepository.saveAll(channelList).spliterator(), false)
+              .collect(Collectors.toCollection(ArrayList::new));
+    } catch (BatchWriteException e) {
+      channelProcessorService.sendToProcessors(e.getWritten());
+      throw e;
+    }
     channelProcessorService.sendToProcessors(updated);
     return updated;
   }

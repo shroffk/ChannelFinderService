@@ -1,6 +1,5 @@
 package org.phoebus.channelfinder.service;
 
-import com.google.common.collect.Lists;
 import java.text.MessageFormat;
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -28,6 +27,8 @@ import org.springframework.stereotype.Service;
 public class TagService {
 
   private static final Logger audit = Logger.getLogger(TagService.class.getName() + ".audit");
+
+  @SuppressWarnings("java:S9436")
   private static final Logger logger = Logger.getLogger(TagService.class.getName());
 
   private final TagRepository tagRepository;
@@ -98,7 +99,7 @@ public class TagService {
       }
     }
 
-    tagRepository.indexAll(Lists.newArrayList(tags));
+    tagRepository.indexAll(StreamSupport.stream(tags.spliterator(), false).toList());
 
     Map<String, Channel> channels = new HashMap<>();
     for (Tag tag : tags) {
@@ -142,13 +143,14 @@ public class TagService {
     Optional<Tag> existingTag = tagRepository.findById(tagName, true);
 
     Tag newTag;
+    String oldName = null;
     if (existingTag.isPresent()) {
       requireOwner(existingTag.get());
       channels = existingTag.get().getChannels();
       newTag = existingTag.get();
       newTag.setOwner(tag.getOwner());
       if (!tag.getName().equalsIgnoreCase(existingTag.get().getName())) {
-        tagRepository.deleteById(existingTag.get().getName());
+        oldName = existingTag.get().getName();
         newTag.setName(tag.getName());
       }
     } else {
@@ -156,9 +158,14 @@ public class TagService {
     }
 
     Tag updated = tagRepository.save(newTag);
+    if (oldName != null) {
+      renameOnChannels(oldName, updated);
+      tagRepository.deleteById(oldName);
+    }
 
     if (!channels.isEmpty()) {
-      channels.forEach(chan -> chan.addTag(updated));
+      // saveAll merges these tags into the stored channels, which no longer carry the old name
+      channels.forEach(chan -> chan.setTags(List.of(updated)));
     }
     if (!tag.getChannels().isEmpty()) {
       tag.getChannels().forEach(c -> c.addTag(updated));
@@ -170,6 +177,23 @@ public class TagService {
     }
 
     return updated;
+  }
+
+  /**
+   * Replace the old tag with the renamed one on every channel, one page at a time. A renamed
+   * channel no longer matches the search, and the next page starts after the last name on this one,
+   * so no channel is skipped or renamed twice.
+   */
+  private void renameOnChannels(String oldName, Tag renamed) {
+    List<Channel> page = channelRepository.findByTag(oldName, null);
+    while (!page.isEmpty()) {
+      for (Channel channel : page) {
+        channel.removeTag(new Tag(oldName, ""));
+        channel.addTag(renamed);
+      }
+      channelRepository.indexAll(page);
+      page = channelRepository.findByTag(oldName, page.getLast().getName());
+    }
   }
 
   public Iterable<Tag> update(Iterable<Tag> tags) {
