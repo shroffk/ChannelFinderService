@@ -14,6 +14,7 @@ import java.util.stream.StreamSupport;
 import org.phoebus.channelfinder.common.TextUtil;
 import org.phoebus.channelfinder.entity.Channel;
 import org.phoebus.channelfinder.entity.Property;
+import org.phoebus.channelfinder.entity.PropertyValueResult;
 import org.phoebus.channelfinder.exceptions.ChannelNotFoundException;
 import org.phoebus.channelfinder.exceptions.PropertyNotFoundException;
 import org.phoebus.channelfinder.exceptions.PropertyValidationException;
@@ -47,6 +48,26 @@ public class PropertyService {
 
   public Iterable<Property> list() {
     return propertyRepository.findAll();
+  }
+
+  /**
+   * The distinct values the property has across all channels, sorted ascending.
+   *
+   * @param propertyName property name
+   * @param size page size, or {@code null} for the default; capped at {@code
+   *     elasticsearch.query.size}
+   * @param after {@code afterKey} of the previous page
+   * @return the values and counts on the page, the after key, and the total matching entry count
+   */
+  public PropertyValueResult listValues(String propertyName, Integer size, String after) {
+    if (size != null && size < 1) {
+      throw new PropertyValidationException("size must be at least 1, was " + size);
+    }
+    Property property =
+        propertyRepository
+            .findById(propertyName)
+            .orElseThrow(() -> new PropertyNotFoundException(propertyName));
+    return propertyRepository.findPropertyValues(property.getName(), size, after);
   }
 
   public Property read(String propertyName, boolean withChannels) {

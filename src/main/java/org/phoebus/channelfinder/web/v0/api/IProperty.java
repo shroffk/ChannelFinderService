@@ -1,12 +1,14 @@
 package org.phoebus.channelfinder.web.v0.api;
 
 import io.swagger.v3.oas.annotations.Operation;
+import io.swagger.v3.oas.annotations.Parameter;
 import io.swagger.v3.oas.annotations.media.ArraySchema;
 import io.swagger.v3.oas.annotations.media.Content;
 import io.swagger.v3.oas.annotations.media.Schema;
 import io.swagger.v3.oas.annotations.responses.ApiResponse;
 import io.swagger.v3.oas.annotations.responses.ApiResponses;
 import org.phoebus.channelfinder.web.v0.dto.PropertyDto;
+import org.phoebus.channelfinder.web.v0.dto.PropertyValueResultDto;
 import org.springframework.web.bind.annotation.DeleteMapping;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
@@ -59,6 +61,50 @@ public interface IProperty {
   PropertyDto read(
       @PathVariable("propertyName") String propertyName,
       @RequestParam(value = "withChannels", defaultValue = "true") boolean withChannels);
+
+  @Operation(
+      summary = "List property values",
+      description =
+          "Retrieve one page of distinct property values in ascending order. Each value has its"
+              + " matching property-entry count; 'totalPropertyCount' is the total number of"
+              + " matching property entries. 'afterKey' is Elasticsearch's composite after_key,"
+              + " or null if none was returned. To request the next page, pass a non-null"
+              + " 'afterKey' as 'after'. The page size defaults to and is capped at"
+              + " elasticsearch.query.size.",
+      operationId = "listPropertyValues",
+      tags = {"Property"})
+  @ApiResponses(
+      value = {
+        @ApiResponse(
+            responseCode = "200",
+            description = "Property values",
+            content = @Content(schema = @Schema(implementation = PropertyValueResultDto.class))),
+        @ApiResponse(
+            responseCode = "400",
+            description = "Invalid size",
+            content = @Content(schema = @Schema(implementation = ResponseStatusException.class))),
+        @ApiResponse(
+            responseCode = "404",
+            description = "Property not found",
+            content = @Content(schema = @Schema(implementation = ResponseStatusException.class))),
+        @ApiResponse(
+            responseCode = "500",
+            description = "Error while listing property values",
+            content = @Content(schema = @Schema(implementation = ResponseStatusException.class)))
+      })
+  @GetMapping("/{propertyName}/values")
+  PropertyValueResultDto listValues(
+      @PathVariable("propertyName") String propertyName,
+      @Parameter(
+              description =
+                  "Page size, at least 1. Defaults to and is capped at elasticsearch.query.size")
+          @RequestParam(value = "size", required = false)
+          Integer size,
+      @Parameter(
+              description =
+                  "afterKey of the previous page, URL-encoded as needed; omit for the first page")
+          @RequestParam(value = "after", required = false)
+          String after);
 
   @Operation(
       summary = "Create or update a property",

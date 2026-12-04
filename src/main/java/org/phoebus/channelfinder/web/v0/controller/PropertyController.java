@@ -1,8 +1,10 @@
 package org.phoebus.channelfinder.web.v0.controller;
 
+import org.phoebus.channelfinder.entity.PropertyValueResult;
 import org.phoebus.channelfinder.service.PropertyService;
 import org.phoebus.channelfinder.web.v0.api.IProperty;
 import org.phoebus.channelfinder.web.v0.dto.PropertyDto;
+import org.phoebus.channelfinder.web.v0.dto.PropertyValueResultDto;
 import org.phoebus.channelfinder.web.v0.mapper.PropertyMapper;
 import org.springframework.boot.autoconfigure.EnableAutoConfiguration;
 import org.springframework.web.bind.annotation.RequestMapping;
@@ -27,6 +29,17 @@ public class PropertyController implements IProperty {
   @Override
   public PropertyDto read(String propertyName, boolean withChannels) {
     return PropertyMapper.toDto(propertyService.read(propertyName, withChannels));
+  }
+
+  @Override
+  public PropertyValueResultDto listValues(String propertyName, Integer size, String after) {
+    PropertyValueResult result = propertyService.listValues(propertyName, size, after);
+    return new PropertyValueResultDto(
+        result.values().stream()
+            .map(value -> new PropertyValueResultDto.PropertyValue(value.value(), value.count()))
+            .toList(),
+        result.afterKey(),
+        result.totalPropertyCount());
   }
 
   @Override
